@@ -15,7 +15,15 @@ x-aws-secrets: &aws-secrets
 x-hardening: &hardening
   cap_drop: [ALL]
   read_only: true
-  tmpfs: [/tmp]
+  # En Swarm, un tmpfs court (`tmpfs: [/tmp]`) est créé en 0755 root : l'utilisateur 10001 ne peut
+  # pas y écrire, et Flask/Werkzeug échoue (500) dès qu'un upload est assez gros pour être
+  # écrit sur disque. Le mode 1777 (comme /tmp sur Linux) rend /tmp inscriptible pour tous.
+  volumes:
+    - type: tmpfs
+      target: /tmp
+      tmpfs:
+        mode: 01777
+        size: 67108864                 # 64 Mo
 
 x-aws-env: &aws-env
   AWS_ENDPOINT_URL: http://floci:4566
