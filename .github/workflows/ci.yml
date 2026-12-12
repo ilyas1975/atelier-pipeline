@@ -122,7 +122,7 @@ jobs:
           name: image-${{ matrix.component }}
           path: ${{ runner.temp }}
       - name: Trivy, rapport complet (SARIF)
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           input: ${{ runner.temp }}/${{ matrix.component }}.tar
           format: sarif
@@ -136,7 +136,7 @@ jobs:
           sarif_file: trivy-${{ matrix.component }}.sarif
           category: trivy-${{ matrix.component }}
       - name: Trivy, scan bloquant (CRITICAL corrigeable = échec)
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           input: ${{ runner.temp }}/${{ matrix.component }}.tar
           format: table
