@@ -1,4 +1,4 @@
-# 📜 Contrat d'interface — v1
+# 📜 Contrat d'interface — v1.1
 
 > Source de vérité partagée par l'API, le worker, la plateforme et la CI.
 > Validé dans l'issue « Contrat d'interface v1 ». Toute modification ultérieure passe par une PR relue
@@ -27,11 +27,13 @@
   "job_id": "3f2b8c1e-5a7d-4e2b-9c1f-0a1b2c3d4e5f",
   "bucket": "uploads",
   "key": "3f2b8c1e-5a7d-4e2b-9c1f-0a1b2c3d4e5f/rapport.txt",
-  "filename": "rapport.txt"
+  "filename": "rapport.txt",
+  "submitted_at": "2026-12-12T02:30:00+00:00"
 }
 ```
 
-Tous les champs sont des chaînes et sont obligatoires. Le worker lit l'objet S3 à partir de `bucket` et `key`.
+Tous les champs sont des chaînes et sont obligatoires (`submitted_at` ajouté en v1.1 : attendu par
+les tests de l'API, il permet au worker de mesurer le délai d'attente dans la queue). Le worker lit l'objet S3 à partir de `bucket` et `key`.
 
 ## Item DynamoDB (`results`)
 
