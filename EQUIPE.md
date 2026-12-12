@@ -1,15 +1,14 @@
 # 👥 Équipe
 
-**Nom de l'équipe** : <nom de l'équipe>
+**Nom de l'équipe** : Solo — Ilyas ABBAS (RS1)
 
-**Dépôt** : https://github.com/<owner>/<repo>
+**Dépôt** : https://github.com/ilyas1975/atelier-pipeline
 
 | Login GitHub | Rôle(s) | Prénom Nom |
 |---|---|---|
-| @LOGIN_API | API | <nom prénom> |
-| @LOGIN_WORKER | Worker | <nom prénom> |
-| @LOGIN_INFRA | Plateforme | <nom prénom> |
-| @LOGIN_OPS | CI & Ops | <nom prénom> |
+| @ilyas1975 | API, Worker, Plateforme, CI & Ops | Ilyas ABBAS |
+
+> Équipe solo : l'enseignant a autorisé la réalisation de l'atelier seul. Les quatre rôles sont tenus par la même personne.
 
 <!--
 Règles :
