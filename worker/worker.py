@@ -24,8 +24,13 @@ SECRETS_DIR = os.environ.get("SECRETS_DIR", "/run/secrets")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
 log = logging.getLogger("worker")
 
-# TODO(worker): déclarer les métriques du contrat : Counters `jobs_processed_total`
-#   et `jobs_failed_total`, Histogram `job_processing_seconds`.
+JOBS_PROCESSED = Counter("jobs_processed_total", "Jobs traités avec succès (DONE)")
+JOBS_FAILED = Counter("jobs_failed_total", "Jobs en échec (FAILED définitif ou message à retenter)")
+PROCESSING_SECONDS = Histogram(
+    "job_processing_seconds",
+    "Durée de traitement d'un message (secondes)",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
 
 
 class PermanentError(Exception):
@@ -66,31 +71,80 @@ def aws(service, kind="client"):
 
 def compute_stats(data):
     """Calcule les statistiques du contrat pour le contenu `data` (bytes)."""
-    # TODO(worker): renvoyer {"lines", "words", "bytes", "sha256"} :
-    #   lines = nombre de lignes (str.splitlines), words = nombre de mots (str.split),
-    #   bytes = taille en octets, sha256 = empreinte hexadécimale (hashlib).
-    #   Décoder en UTF-8 avec errors="replace" pour ne jamais planter sur un binaire.
-    return {}
+    text = data.decode("utf-8", errors="replace")  # un binaire ne fait jamais planter le worker
+    return {
+        "lines": len(text.splitlines()),
+        "words": len(text.split()),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),  # empreinte du contenu BRUT, pas du texte décodé
+    }
 
 
 def process(body, s3, table):
     """Traite un message SQS. Lève PermanentError si le job ne pourra jamais réussir."""
-    # TODO(worker): décoder le JSON du message (contrat), lire l'objet S3 (bucket, key),
-    #   calculer compute_stats et écrire l'item complet status=DONE (+ filename, processed_at).
-    #   Fichier absent (NoSuchKey) => lever PermanentError. JSON invalide => laisser l'exception
-    #   remonter : le message sera retenté puis partira en DLQ (maxReceiveCount=3).
-    raise NotImplementedError("TODO(worker): process()")
+    msg = json.loads(body)  # JSON invalide : l'exception remonte -> retry puis DLQ
+    job_id, bucket, key = msg["job_id"], msg["bucket"], msg["key"]
+    try:
+        data = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except s3.exceptions.NoSuchKey as exc:
+        # Le fichier n'existera jamais : réessayer ne sert à rien
+        raise PermanentError(f"fichier s3://{bucket}/{key} introuvable") from exc
+    stats = compute_stats(data)
+    table.put_item(
+        Item={
+            "job_id": job_id,
+            "status": "DONE",
+            "filename": msg.get("filename") or key.rsplit("/", 1)[-1],
+            "processed_at": datetime.now(UTC).isoformat(),
+            **({"submitted_at": msg["submitted_at"]} if msg.get("submitted_at") else {}),
+            **stats,
+        }
+    )
+    log.info("job %s DONE (%d octets)", job_id, stats["bytes"])
 
 
 def handle(message, sqs, queue_url, s3, table):
     """Traite un message et décide de son sort : supprimé, FAILED, ou retenté (→ DLQ)."""
     receipt = message["ReceiptHandle"]
-    # TODO(worker): appeler process() en mesurant sa durée (PROCESSING_SECONDS) puis :
-    #   - succès          => delete_message + JOBS_PROCESSED ;
-    #   - PermanentError  => item status=FAILED avec "error", delete_message, JOBS_FAILED ;
-    #   - autre exception => change_message_visibility(VisibilityTimeout=0) pour un retry
-    #                        immédiat (la redrive policy l'enverra en DLQ), JOBS_FAILED.
-    #   Le worker ne doit JAMAIS planter à cause d'un message.
+    try:
+        with PROCESSING_SECONDS.time():
+            process(message["Body"], s3, table)
+    except PermanentError as exc:
+        # Erreur définitive : on enregistre FAILED et on retire le message (inutile de le rejouer)
+        job_id = _job_id(message["Body"])
+        log.warning("job %s FAILED : %s", job_id, exc)
+        try:
+            table.put_item(
+                Item={
+                    "job_id": job_id,
+                    "status": "FAILED",
+                    "error": str(exc),
+                    "processed_at": datetime.now(UTC).isoformat(),
+                }
+            )
+            sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)
+        except Exception as inner:  # noqa: BLE001 - si DynamoDB échoue, le message sera rejoué
+            log.error("job %s : impossible d'enregistrer FAILED (%s)", job_id, inner)
+        JOBS_FAILED.inc()
+    except Exception as exc:  # noqa: BLE001 - le worker ne doit jamais planter
+        # Erreur passagère ou message illisible : retry immédiat ; après 3 réceptions -> DLQ
+        log.warning("message %s en erreur (%s), retry", message.get("MessageId"), exc)
+        JOBS_FAILED.inc()
+        try:
+            sqs.change_message_visibility(QueueUrl=queue_url, ReceiptHandle=receipt, VisibilityTimeout=0)
+        except Exception as inner:  # noqa: BLE001
+            log.error("change_message_visibility impossible (%s)", inner)
+    else:
+        sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt)  # acquittement
+        JOBS_PROCESSED.inc()
+
+
+def _job_id(body):
+    """job_id du message s'il est lisible, sinon « inconnu »."""
+    try:
+        return json.loads(body)["job_id"]
+    except Exception:  # noqa: BLE001
+        return "inconnu"
 
 
 def get_queue_url(sqs):
@@ -113,9 +167,15 @@ def main():
     queue_url = get_queue_url(sqs)
     log.info("en écoute sur %s, métriques sur :%d", queue_url, METRICS_PORT)
     while running:
-        # TODO(worker): long polling SQS (receive_message, WaitTimeSeconds=10,
-        #   MaxNumberOfMessages=5) puis handle() pour chaque message reçu.
-        time.sleep(1)
+        try:
+            # Long polling : la requête attend jusqu'à 10 s qu'un message arrive (pas de boucle active)
+            resp = sqs.receive_message(QueueUrl=queue_url, WaitTimeSeconds=10, MaxNumberOfMessages=5)
+        except Exception as exc:  # noqa: BLE001 - Floci indisponible : on attend et on réessaie
+            log.warning("receive_message impossible (%s), nouvel essai dans 2 s", exc)
+            time.sleep(2)
+            continue
+        for message in resp.get("Messages", []):
+            handle(message, sqs, queue_url, s3, table)
     log.info("arrêt propre")
 
 
