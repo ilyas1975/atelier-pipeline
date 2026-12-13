@@ -4,11 +4,11 @@
 > membre**. Réponses courtes et précises : 3 à 6 lignes, avec une commande ou un extrait de
 > code quand c'est utile. Le post-mortem est rédigé ensemble.
 
-**Équipe** : … · **Dépôt** : … · **Release** : `v1.0.0`
+**Équipe** : solo, Ilyas ABBAS (@ilyas1975), les 4 rôles · **Dépôt** : https://github.com/ilyas1975/atelier-pipeline · **Release** : `v1.0.0`
 
 ---
 
-## 1. Rôle API — @…
+## 1. Rôle API — @ilyas1975
 
 **Q1.** Pourquoi `POST /upload` renvoie-t-il `202 Accepted` et pas `200 OK` ? Que doit faire le client ensuite ?
 
@@ -26,7 +26,7 @@
 
 > …
 
-## 2. Rôle Worker — @…
+## 2. Rôle Worker — @ilyas1975
 
 **Q1.** Que se passe-t-il si le worker plante **entre** `receive_message` et `delete_message` ? Le fichier est-il perdu ? Peut-il être traité deux fois ?
 
@@ -44,7 +44,7 @@
 
 > …
 
-## 3. Rôle Plateforme — @…
+## 3. Rôle Plateforme — @ilyas1975
 
 **Q1.** Pourquoi le worker n'est-il **pas** sur le réseau `front` ? Quel risque concret cela évite-t-il ?
 
@@ -62,7 +62,7 @@
 
 > …
 
-## 4. Rôle CI & Ops — @…
+## 4. Rôle CI & Ops — @ilyas1975
 
 **Q1.** Pourquoi scanner l'image **avant** de la pousser sur GHCR, et pas après ?
 
@@ -84,11 +84,28 @@
 
 **E1.** Décrivez le rolling update de l'API (version affichée par `/healthz` avant/après) et le rollback sur l'image cassée : commandes, durée, y a-t-il eu une coupure ?
 
-> …
+> Stack déployée par `./scripts/swarm-up.sh` : `pipeline_api 2/2`, `pipeline_worker 2/2`, `tests/e2e.sh` vert.
+> Pendant toute la séquence, une boucle interrogeait `/healthz` toutes les 0,5 s.
+>
+> **Rolling update 1.0.0 → 1.1.0** (`docker service update --image localhost:5000/pipeline-api:1.1.0 pipeline_api`,
+> environ 2 min build et push compris) : **253 requêtes, 253 × HTTP 200, aucune coupure**. Les réponses montrent
+> les deux versions servies en même temps (51 × `1.0.0`, 1 × `1.1.0`, 28 × `1.0.0`, puis 173 × `1.1.0`) :
+> c'est `order: start-first`, le nouveau replica démarre avant l'arrêt de l'ancien.
+>
+> **Rollback** sur une image dont la commande est `false` : `docker service inspect pipeline_api` affiche
+> `rollback_completed localhost:5000/pipeline-api:1.1.0`. Le replica cassé n'a jamais passé son healthcheck,
+> Swarm est revenu seul en 1.1.0 (`failure_action: rollback`) : **123 requêtes, 123 × HTTP 200**.
+>
+> **Sous charge** (`./scripts/load.sh 200 8`) : le premier essai a donné 47 × HTTP 500 sur 200 → issue #18,
+> corrigée par #19 (tmpfs `/tmp` non inscriptible par l'uid 10001 en Swarm). Après correction : 200 × HTTP 202,
+> et les 2 replicas du worker se partagent les jobs (`sum by (instance) (jobs_processed_total)` : 128 et 71).
 
 **E2.** Quelle modification du contrat (`docs/CONTRAT.md`) avez-vous dû négocier entre rôles ? Lien vers l'issue ou la PR.
 
-> …
+> Le contrat v1 (#4, PR #5) ne prévoyait pas de date dans le message SQS. En codant l'API, les tests fournis
+> attendaient un champ `submitted_at` dans le message : le contrat est passé en **v1.1** dans la même PR que l'API
+> (#11, commit `docs(docs): add submitted_at to the SQS message contract`). Côté Worker (#12), `submitted_at`
+> est recopié dans l'item `DONE`, ce qui permet de mesurer le délai d'attente dans la queue.
 
 **E3.** Quelle review vous a fait trouver un vrai problème ? Lien vers le commentaire.
 
